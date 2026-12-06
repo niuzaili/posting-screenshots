@@ -205,6 +205,7 @@
   <div class="lb-top">
     <div class="info"><b id="lbInfo"></b><div class="t" id="lbTitle"></div></div>
     <div class="sp"></div>
+    <a class="lb-btn" id="lbOrig" href="#" target="_blank" rel="noopener">原帖 ↗</a>
     <button class="lb-btn" id="lbClose" aria-label="关闭">✕</button>
   </div>
   <div class="lb-stage">
@@ -257,6 +258,19 @@ function esc(s){
 function fmtDate(d){
   var p = d.split("-");
   return parseInt(p[1],10) + "月" + parseInt(p[2],10) + "日";
+}
+function postUrl(a, p){
+  if(p.url) return p.url;
+  var id = String(p.file || "").replace(/\.jpg$/i, "");
+  if(!id) return "";
+  switch(a.platform){
+    case "TikTok":    return "https://www.tiktok.com/" + a.handle + "/video/" + id;
+    case "YouTube":   return "https://www.youtube.com/shorts/" + id;
+    case "Pinterest": return "https://www.pinterest.com/pin/" + id + "/";
+    case "Instagram": return "https://www.instagram.com/p/" + id + "/";
+    case "Facebook":  return "https://www.facebook.com/" + a.handle + "/posts/" + id;
+    default: return "";
+  }
 }
 
 var accounts = DATA.accounts;
@@ -414,7 +428,7 @@ function render(){
           + '<div class="meta"><span class="date">' + fmtDate(p.date) + '</span>'
           + (p.flag ? '<span class="flag">' + esc(p.flag) + '</span>' : '')
           + '<span class="ttl">' + esc(p.title || "（无标题）") + '</span>'
-          + '<a class="orig" href="' + esc(p.url) + '" target="_blank" rel="noopener">原帖 ↗</a>'
+          + '<a class="orig" href="' + esc(postUrl(a, p)) + '" target="_blank" rel="noopener">原帖 ↗</a>'
           + '</div></article>';
       });
       html += '</div></div>';
@@ -454,7 +468,7 @@ function showLb(){
     x.a.brand + " · " + x.a.platform + (x.a.handle ? " " + x.a.handle : "") + " · " + fmtDate(x.p.date);
   document.getElementById("lbTitle").textContent = (x.p.flag ? "【" + x.p.flag + "】" : "") + (x.p.title || "");
   var lbOrigEl = document.getElementById("lbOrig");
-  if(lbOrigEl) lbOrigEl.href = x.p.url || "#";
+  if(lbOrigEl) lbOrigEl.href = postUrl(x.a, x.p) || "#";
   document.getElementById("lbCount").textContent = (cur+1) + " / " + flat.length + "（左右箭头切换）";
 }
 function closeLb(){
