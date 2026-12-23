@@ -200,6 +200,13 @@
   }
   .card img{
     display:block;width:100%;aspect-ratio:3/4;object-fit:cover;object-position:top center;
+    background:var(--surface-2);
+  }
+  .card img:not([src]){opacity:0}
+  .card button.thumb{position:relative}
+  .card button.thumb:has(img:not([src]))::after{
+    content:"加载中…";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    color:var(--ink-3);font-size:13px;pointer-events:none;
   }
   .card .meta{padding:9px 11px 11px;display:flex;flex-direction:column;gap:4px;flex:1}
   .card .date{
@@ -641,7 +648,7 @@ function render(){
       e.posts.forEach(function(p){
         html += '<article class="card">'
           + '<button type="button" class="thumb" data-acct="' + esc(a.key) + '" data-file="' + esc(p.file) + '" aria-label="查看大图">'
-          + '<img loading="lazy" src="assets/' + esc(a.key) + '/' + esc(p.file) + '" alt="' + esc(a.brand + " " + a.platform + " " + fmtDate(p.date) + " 帖子截图") + '">'
+          + '<img data-src="assets/' + esc(a.key) + '/' + esc(p.file) + '" decoding="async" alt="' + esc(a.brand + " " + a.platform + " " + fmtDate(p.date) + " 帖子截图") + '">'
           + '</button>'
           + '<div class="meta"><span class="date">' + fmtDate(p.date) + '</span>'
           + (p.flag ? '<span class="flag">' + esc(p.flag) + '</span>' : '')
@@ -654,7 +661,111 @@ function render(){
     html += '</section>';
   });
   main.innerHTML = html;
+  observeImages();
 }
+
+/* ---------- image loading ----------
+   546 张截图不能一次性全塞给浏览器：手机上会大片空白、加载失败也不重试。
+   只加载视口附近（上下 1200px 内）的图，最多 6 张并发，离视口最近的先加载；
+   单张加载超过 12 秒视为卡住，释放名额并重试；重试时给地址加参数绕开
+   浏览器缓存的失败结果（同地址重试会瞬间再失败、次数用完就永久空白）；
+   另有定时巡查兜底：视口附近还没加载/已失败的图一律重新入队，
+   不依赖 IntersectionObserver 在手机 WebView 里是否可靠触发。
+   已加载的图不释放 src，避免滚回来重新下载又失败。 */
+var imgQueue = [], imgActive = 0, IMG_MAX = 6;
+var loadIO = null;
+function imgDist(img){
+  var r = img.getBoundingClientRect();
+  var vh = window.innerHeight || 800;
+  if(r.bottom < 0) return -r.bottom;
+  if(r.top > vh) return r.top - vh;
+  return 0;
+}
+function enqueueImg(img){
+  if(img.dataset.state || imgQueue.indexOf(img) >= 0) return;
+  imgQueue.push(img);
+  pumpImgQueue();
+}
+function pumpImgQueue(){
+  while(imgActive < IMG_MAX && imgQueue.length){
+    var best = 0, bd = Infinity;
+    for(var i = 0; i < imgQueue.length; i++){
+      var d = imgDist(imgQueue[i]);
+      if(d < bd){ bd = d; best = i; }
+    }
+    var img = imgQueue.splice(best, 1)[0];
+    if(!img.isConnected || img.dataset.state) continue;
+    if(bd > 2500) continue; /* 已滚远，巡查/IO 会在滚近时重新入队 */
+    startImgLoad(img);
+  }
+}
+function startImgLoad(img){
+  img.dataset.state = "loading";
+  imgActive++;
+  var done = false;
+  var timer = setTimeout(function(){ finish(false); }, 12000);
+  function finish(ok){
+    if(done) return;
+    done = true;
+    clearTimeout(timer);
+    imgActive--;
+    img.removeEventListener("load", onLoad);
+    img.removeEventListener("error", onErr);
+    if(ok){
+      img.dataset.state = "loaded";
+      img.dataset.tries = "0";
+    } else {
+      img.dataset.state = "";
+      img.removeAttribute("src");
+      var t = parseInt(img.dataset.tries || "0", 10) + 1;
+      img.dataset.tries = String(t);
+      img.dataset.lastFail = String(Date.now());
+      if(t <= 4 && img.isConnected){
+        setTimeout(function(){
+          if(img.isConnected && !img.dataset.state && imgDist(img) < 2500) enqueueImg(img);
+        }, 800 * t);
+      }
+      /* t > 4 时不永久放弃：巡查会在图回到视口附近且冷却后重新入队 */
+    }
+    pumpImgQueue();
+  }
+  function onLoad(){ finish(true); }
+  function onErr(){ finish(false); }
+  img.addEventListener("load", onLoad);
+  img.addEventListener("error", onErr);
+  var tries = parseInt(img.dataset.tries || "0", 10);
+  img.src = img.dataset.src + (tries ? "?r=" + tries : "");
+  if(img.complete) finish(img.naturalWidth > 0); /* 命中缓存时 load 事件可能不触发 */
+}
+function observeImages(){
+  var imgs = document.querySelectorAll("#main img[data-src]");
+  imgQueue.length = 0;
+  if(!("IntersectionObserver" in window)){
+    imgs.forEach(function(img){ enqueueImg(img); });
+    return;
+  }
+  if(loadIO) loadIO.disconnect();
+  loadIO = new IntersectionObserver(function(es){
+    es.forEach(function(e){ if(e.isIntersecting) enqueueImg(e.target); });
+  }, { rootMargin: "1200px 0px" });
+  imgs.forEach(function(img){ loadIO.observe(img); });
+}
+/* 巡查兜底：每 1.5 秒扫一遍视口附近未加载的图并入队；
+   重试次数已用完的，冷却 6 秒后重置再试，直到显示出来为止。 */
+setInterval(function(){
+  if(document.hidden) return;
+  var vh = window.innerHeight || 800;
+  document.querySelectorAll("#main img[data-src]").forEach(function(img){
+    if(img.dataset.state || imgQueue.indexOf(img) >= 0) return;
+    var r = img.getBoundingClientRect();
+    if(r.bottom < -1200 || r.top > vh + 1200) return;
+    if(parseInt(img.dataset.tries || "0", 10) > 4){
+      if(Date.now() - parseInt(img.dataset.lastFail || "0", 10) < 6000) return;
+      img.dataset.tries = "0";
+    }
+    enqueueImg(img);
+  });
+}, 1500);
 
 /* ---------- lightbox ---------- */
 var lb = document.getElementById("lb");
@@ -679,8 +790,22 @@ function openLb(acctKey, file){
   lb.classList.add("open");
   document.body.style.overflow = "hidden";
 }
+var lbTries = 0;
+lbImg.addEventListener("error", function(){
+  if(lb.classList.contains("open") && lbTries < 3){
+    lbTries++;
+    var src = lbImg.getAttribute("src");
+    setTimeout(function(){
+      if(lb.classList.contains("open") && lbImg.getAttribute("src") === src){
+        lbImg.removeAttribute("src");
+        lbImg.src = src.split("?")[0] + "?r=" + lbTries;
+      }
+    }, 800 * lbTries);
+  }
+});
 function showLb(){
   var x = flat[cur];
+  lbTries = 0;
   lbImg.src = "assets/" + x.a.key + "/" + x.p.file;
   document.getElementById("lbInfo").textContent =
     x.a.brand + " · " + x.a.platform + (x.a.handle ? " " + x.a.handle : "") + " · " + fmtDate(x.p.date);
